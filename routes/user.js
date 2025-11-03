@@ -1,10 +1,11 @@
-const express = require('express');
-const router = express.Router();
-const userController = require('../controllers/userController');
+import express from 'express'
+import { signup, signin, checkEmail, deleteTemp, logout } from '../controllers/userController.js'
 
-router.post('/signup', userController.signup);
-router.post('/signin', userController.signin);
-router.post('/delete-temp', userController.deleteTemp);
-router.post('/check-email', userController.checkEmail);
+const router = express.Router()
 
-module.exports = router;
+router.post('/signup', signup)
+router.post('/signin', signin)
+router.post('/logout', logout)
+router.post('/delete-temp', deleteTemp)
+router.post('/check-email', checkEmail)
+export default router

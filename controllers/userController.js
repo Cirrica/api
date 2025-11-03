@@ -1,30 +1,32 @@
-const supabase = require('../config/supabase');
-const bcrypt = require('bcrypt');
-const { v4: uuidv4 } = require('uuid');
-const jwt = require('jsonwebtoken');
 
+import {PrismaClient} from '@prisma/client'
+import jwt from 'jsonwebtoken'
+import bcrypt from 'bcrypt'
+import { v4 as uuidv4 } from 'uuid'
+
+const prisma = new PrismaClient()
+
+// change env variable later
 const JWT_SECRET = process.env.JWT_SECRET || 'changeme';
 
-// Helper: Find user by email (case-insensitive)
+//Find user by email
 async function getUserByEmail(email) {
-  const { data, error } = await supabase
-    .from('users')
-    .select('*')
-    .ilike('email', email.toLowerCase())
-    .single();
-  if (error) return null;
-  return data;
+  return prisma.users.findUnique({
+    where: { email: email.toLowerCase() }
+  })
 }
 
 // Signup
-exports.signup = async (req, res) => {
-  let { firstName, lastName, email, password, otpToken } = req.body;
-  if (!firstName || !lastName || !email || !password || !otpToken) {
+export const signup = async (req, res) => {
+  let { firstName, lastName, email, password } = req.body
+  const otpToken = req.cookies?.token
+
+  if (!firstName || !lastName || !password || !otpToken) {
     return res
       .status(400)
       .json({ error: 'All fields and OTP verification required' });
   }
-  email = email.toLowerCase();
+
   // Verify OTP session token (JWT)
   let decoded;
   try {
@@ -32,91 +34,142 @@ exports.signup = async (req, res) => {
   } catch (err) {
     return res.status(400).json({ error: 'Invalid or expired OTP session' });
   }
-  if (!decoded || decoded.email !== email || !decoded.otp_verified) {
+
+  if (!decoded?.otp_verified) {
     return res.status(400).json({ error: 'OTP verification required' });
   }
-  if (await getUserByEmail(email)) {
-    return res.status(400).json({ error: 'Email already registered' });
-  }
+
+  email = decoded.email.toLowerCase()
+  const existingUser = await prisma.users.findUnique({ where: { email } })
+  if (existingUser) return res.status(400).json({ error: 'Email already registered' })
 
   // Password validation
-  const passwordRegex = /^(?=.*[!@#$%^&*()_+\-=[\]{};':"\\|,.<>/?]).{8,}$/;
+  const passwordRegex = /^(?=.*[!@#$%^&*()_+\-=[\]{};':"\\|,.<>/?]).{8,}$/
   if (!passwordRegex.test(password)) {
-    return res
-      .status(400)
-      .json({
+    return res.status(400).json({
         error:
           'Password must be at least 8 characters and contain at least one special character.',
-      });
+      })
   }
 
   const hash = await bcrypt.hash(password, 10);
-  const { data, error } = await supabase
-    .from('users')
-    .insert([
-      {
-        user_id: uuidv4(),
+  
+  const newUser = await prisma.users.create({
+      data: {
+        id: uuidv4(),
         first_name: firstName,
         last_name: lastName,
-        email, // always lowercased..
+        email,
         password: hash,
-        is_verified: true, // Securely set by backend after OTP JWT check
-      },
-    ])
-    .select();
-  if (error) return res.status(500).json({ error: error.message });
-  res.json({ user: data[0] });
-};
+        verified: true,
+    },
+  })
+
+  const authToken = jwt.sign(
+    {
+      id: newUser.id, 
+      email: newUser.email }, JWT_SECRET, {expiresIn: '7d'})
+
+  res.cookie('authToken', authToken, {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === 'production',
+    sameSite: 'Strict',
+    maxAge: 7 * 24 * 60 * 60 * 1000
+})
+
+  res.clearCookie('token')
+
+  res.json({ user: {id: newUser.id, email: newUser.email, first_name: newUser.first_name} })
+
+}
 
 // Signin
-exports.signin = async (req, res) => {
-  let { email, password } = req.body;
+export const signin = async (req, res) => {
+  const { email, password } = req.body;
   if (!email || !password) {
     return res.status(400).json({ error: 'Email and password required' });
   }
-  email = email.toLowerCase();
-  const user = await getUserByEmail(email);
-  if (!user) return res.status(400).json({ error: 'Invalid credentials' });
-  const valid = await bcrypt.compare(password, user.password);
-  if (!valid) return res.status(400).json({ error: 'Invalid credentials' });
-  // Create JWT (do not include password)
-  const token = jwt.sign(
+
+  const user = await getUserByEmail(email)
+  if (!user) return res.status(400).json({ error: 'Invalid credentials' })
+
+  const valid = await bcrypt.compare(password, user.password)
+  if (!valid) return res.status(400).json({ error: 'Invalid credentials' })
+
+  // Create JWT
+  const authToken = jwt.sign(
     {
-      user_id: user.user_id,
+      id: user.id,
       email: user.email,
       first_name: user.first_name,
       last_name: user.last_name,
       is_verified: user.is_verified,
-      signup_date: user.signup_date,
     },
     JWT_SECRET,
     { expiresIn: '7d' }
-  );
-  res.json({ token });
-};
+  )
+
+  res.cookie('authToken', authToken, {
+    httpOnly: true, 
+    secure: process.env.NODE_ENV === 'production',
+    sameSite: 'Strict',
+    maxAge: 7 * 24 * 60 * 60 * 1000
+  })
+ 
+  res.json({ message: 'Signed in successfully' })
+}
+
+export const logout = async (req, res) => {
+  try {
+    res.clearCookie('authToken', {
+      httpOnly: true,
+      secure: process.env.NODE_ENV === 'production',
+      sameSite: 'Strict',
+    })
+    return res.json({ message: 'Logged out successfully' })
+  } catch (error) {
+    console.error("Logout error:", error)
+    return res.status(500).json({ error: 'Failed to log out' })
+  }
+}
+
 
 // Delete temp user (for email existence check)
-exports.deleteTemp = async (req, res) => {
-  let { email } = req.body;
-  if (!email) return res.status(400).json({ error: 'Email required' });
-  email = email.toLowerCase();
-  // Only delete if user is not verified and password is dummy
-  const { data, error } = await supabase
-    .from('users')
-    .delete()
-    .eq('email', email)
-    .eq('is_verified', false)
-    .eq('password', await bcrypt.hash('dummyPassword123!', 10));
-  if (error) return res.status(500).json({ error: error.message });
-  res.json({ message: 'Temp user deleted' });
+export const deleteTemp = async (req, res) => {
+  try {
+    let { email } = req.body
+    if(!email) return res.status(400).json({ error: 'Email Required'})
+      email = email.toLowerCase()
+
+    const user = await prisma.users.findUnique({ where: { email }})
+
+    if (!user) return res.status(404).json({ error: "User not found"})
+
+    const dummyMatch = await bcrypt.compare('dummyPassword123!', user.password)
+    if (user.verified === false && dummyMatch){
+      await prisma.users.delete({ where: {id: user.id}})
+      return res.json({ message: "Temporary user deleted"})
+    }
+
+    res.status(400).json({ error: "User is not a temporary user"})
+  }catch (error) {
+    console.error("Delete temp user error:", error)
+    res.status(500).json({ error: "Internal Server Error"})
+  }
+
 };
 
 // Check if email exists (no user creation)
-exports.checkEmail = async (req, res) => {
-  let { email } = req.body;
-  if (!email) return res.status(400).json({ error: 'Email required' });
-  email = email.toLowerCase();
-  const user = await getUserByEmail(email);
-  if (user) return res.json({ exists: true });
-  res.json({ exists: false });
-};
+export const checkEmail = async (req, res) => {
+  try {
+    let { email } = req.body;
+    if (!email) return res.status(400).json({ error: 'Email required' });
+
+    const user = await getUserByEmail(email)
+    res.json({ exists: !!user })
+  } catch (error) {
+    console.error("Check email error:", error)
+    res.status(500).json({ error: "Internal Server Error" })
+  }
+}
+

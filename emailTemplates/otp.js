@@ -1,12 +1,15 @@
-const fs = require('fs');
-const path = require('path');
+import fs from 'fs'
+import path from 'path'
+import { fileURLToPath } from 'url'
 
-// Use the correct path to the template in emailTemplates/otp/otp_template.html
-const templatePath = path.join(__dirname, 'otp', 'otp_template.html');
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const templatePath = path.join(__dirname,'otp', 'otp_template.html');
 
 function loadOtpTemplate(code) {
   const rawHtml = fs.readFileSync(templatePath, 'utf-8');
   return rawHtml.replace('{{CODE}}', code);
 }
 
-module.exports = loadOtpTemplate;
+export default loadOtpTemplate;
